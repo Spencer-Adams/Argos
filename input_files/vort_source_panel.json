@@ -1,0 +1,36 @@
+{
+    "general_settings" : {
+        "verbose" : false
+    },
+    "mesh" : {
+        "type" : "joukowski",
+        "type_options" : [".txt", ".csv", "joukowski"],
+        "type_txt" : {
+            "folder" : "../meshes/txt",
+            "name" : "2412_40",
+            "delimeter" : "comma"
+        },
+        "type_joukowski" : {
+            "cylinder_radius" : 1.0,
+            "N_nodes" : 100,
+            "shape_param_D" : 0.0,
+            "zeta0" : [-0.1,0.1]
+        }
+    },
+    "flow" : {
+        "alpha[deg]" : 2.0,
+        "freestream_velocity" : 10.0,
+        "initial_vortex" : 0.5,
+        "relaxation" : {
+            "acceptable_vort_error" : 0.0001,   
+            "acceptable_source_error" : 0.0001,   
+            "acceptable_Kutta_error" : 0.0001,  
+            "max_relaxation_iterations" : 10000,
+            "vortex_relaxation_factorx" : 0.05,
+            "vortex_relaxation_factor" : 0.05,
+            "source_relaxation_factorx" : 0.15,
+            "source_relaxation_factor" : 0.15
+        }
+    }
+ }
+ 

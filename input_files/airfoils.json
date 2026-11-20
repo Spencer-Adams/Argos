@@ -1,0 +1,13 @@
+{
+    "airfoils": ["../meshes/txt/2412_160.txt"],
+    "alpha[deg]": 2.0,
+    "freestream_velocity": 10.0,
+    "initial_vortex" : 0.5,
+    "acceptable_vort_error" : 1e-5,   
+    "acceptable_source_error" : 1e-5,   
+    "acceptable_Kutta_error" : 1e-5,  
+    "max_relaxation_iterations" : 2000,
+    "vortex_relaxation_factor" : 0.05,
+    "source_relaxation_factor" : 0.15
+ }
+ 

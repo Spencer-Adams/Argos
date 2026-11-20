@@ -1,5 +1,6 @@
 import json
 import numpy as np
+import time as time 
 from tabulate import tabulate
 np.set_printoptions(precision=15)
 
@@ -117,87 +118,87 @@ class Relaxation:
         """Calculates total baseline velocity at each control point using analytic panel integrals"""
         x_nodes, y_nodes = self.nodes[:, 0], self.nodes[:, 1]
         for i in range(self.M):
-            # 1. Start with the uniform freestream velocity
             self.V_matrix[i] = self.V_inf_vec.copy()
             for j in range(self.M):
                 l_j = self.L_vals[j]
                 # Singular/Self-influence check
                 if i == j: # ignore self-influence
-                    # Baseline flat self-induction at the geometric center is zero.
-                    # The discontinuous half-jumps are added during residual calculation.
                     pass
                 else:
                     # get the correct phi and psi pre-computed values
                     phi, psi = self.phi_matrix[i][j], self.psi_matrix[i][j]
                     # 3. Calculate local induced components for constant strength distributions
-                    # Constant Source Panel induction in local coordinates:
                     u_source_local = (self.source_vector[j] * psi) / (2.0 * np.pi)
                     v_source_local = (self.source_vector[j] * phi) / (2.0 * np.pi)
-                    # Constant Vortex Panel induction in local coordinates:
                     u_vortex_local = (self.vortex_vector[j] * phi) / (2.0 * np.pi)
                     v_vortex_local = -(self.vortex_vector[j] * psi) / (2.0 * np.pi)
-                    # Total local velocity components
                     u_local = u_source_local + u_vortex_local
                     v_local = v_source_local + v_vortex_local
                     # 4. Rotate local velocities back to global coordinates 
                     dx = self.dx_vector[j]
                     dy = self.dy_vector[j]
-                    V_x_induced = (dx*u_local - dy*v_local)/l_j
-                    V_y_induced = (dy*u_local + dx*v_local)/l_j
+                    V_x_induced = (dx*u_local - dy*v_local)/l_j ## recognize that cos(theta) = dx/l_j. V_x = u_local*cos(theta) -v_local*sin(theta) 
+                    V_y_induced = (dy*u_local + dx*v_local)/l_j ## recognize that sin(theta)=dy/l_j. V_y = u_local*sin(theta) + v_local*cos(theta)... regular rotation matrix
                     self.V_matrix[i][0] += V_x_induced
                     self.V_matrix[i][1] += V_y_induced
         return self.V_matrix
 
     def Argos_saver_scheme(self):
-        """Executes Hunt's SAVER dual relaxation algorithm with explicit external face jump corrections"""
-        ell = 0 
-        max_vortical_norm = 100 
-        max_source_norm = 100 
-        self.Res_vortex_vector = np.zeros(self.M)
-        self.Res_source_vector = np.zeros(self.M)
-        self.V_matrix = np.zeros((self.M, 2)) 
-        while ((max_vortical_norm > self.acceptable_vort_error) or (max_source_norm > self.acceptable_source_error)) and (ell < self.max_relaxation_iterations):
-            ## Calculate baseline integrated induction field
-            self.calc_v_matrix()
-            for i in range(self.M):
-                ## Evaluate total velocity components explicitly on the EXTERNAL face (per Hunt)
-                u_hat = self.unit_normal_matrix[i]
-                s_hat = self.unit_tangent_matrix[i]
-                Vn_ext = np.dot(self.V_matrix[i], u_hat) + 0.5 * self.source_vector[i] ## This applies to each component check this jump condition (+ 0.5 * self.source_vector[i])
-                Vs_ext = np.dot(self.V_matrix[i], s_hat) + 0.5 * self.vortex_vector[i] ## check this jump condition (0.5 * self.vortex_vector[i])
-                ## Compute Hunt's normal boundary velocity error (Target - Computed) 
-                epsilon_n = 0.0 - Vn_ext # 0.0 to remember that Hunt said epsilon_n = Vn-VnBC
-                ## Calculate Hunt's relaxation targets
-                sigma_target = -np.dot(u_hat, self.V_inf_vec) + epsilon_n # exactly as hunt defines it
-                omega_target = Vs_ext - np.dot(s_hat, self.V_inf_vec) # exactly as hunt defines it
-                ## 4. Residuals: current value minus Hunt's target destination
-                self.Res_source_vector[i] = self.source_vector[i] - sigma_target
-                self.Res_vortex_vector[i] = self.vortex_vector[i] - omega_target
-            ## Apply relaxation step modifications
-            self.vortex_vector -= (self.vortex_relaxation_factor * self.Res_vortex_vector) ## this applies to each component of vortex_vector
-            self.source_vector -= (self.source_relaxation_factor * self.Res_source_vector) ## this applies to each component of source_vector
-            ## Global Kutta condition trailing edge correction at lower (0) and upper (M-1) panels
-            te_error = self.vortex_vector[self.M - 1] + self.vortex_vector[0]
-            if abs(te_error) > self.acceptable_Kutta_error:
-                self.vortex_vector -= 0.5 * te_error ## this applies to each component of vortex_vector
-            ## Check maximum error bounds
-            max_vortical_norm = np.linalg.norm(self.Res_vortex_vector, ord=np.inf)
-            max_source_norm = np.linalg.norm(self.Res_source_vector, ord=np.inf)
-            if ell % 10 == 0:
-                print(f"Iteration {ell:3d} -> Max Vortex Res: {max_vortical_norm:.5e} | Max Source Res: {max_source_norm:.5e} | Trailing edge error: {te_error:.5e}")
-            ell += 1
+            """Executes Hunt's SAVER dual relaxation algorithm with explicit element-by-element tracking"""
+            ell = 0 
+            max_vortical_norm = 100 
+            max_source_norm = 100 
+            self.Res_vortex_vector = np.zeros(self.M)
+            self.Res_source_vector = np.zeros(self.M)
+            self.V_matrix = np.zeros((self.M, 2)) 
+            
+            while ((max_vortical_norm > self.acceptable_vort_error) or (max_source_norm > self.acceptable_source_error)) and (ell < self.max_relaxation_iterations):
+                ## Calculate baseline integrated induction field
+                self.calc_v_matrix()
+                # Loop explicitly through every individual panel to evaluate errors and updates
+                for i in range(self.M):
+                    ## Evaluate total velocity components explicitly on the EXTERNAL face (per Hunt)
+                    u_hat = self.unit_normal_matrix[i]   # 2D unit normal vector for panel i: [nx, ny]
+                    s_hat = self.unit_tangent_matrix[i]  # 2D unit tangent vector for panel i: [tx, ty]
+                    
+                    # Compute external face velocities using standard scalar dot products plus half-jumps
+                    Vn_ext = np.dot(self.V_matrix[i], u_hat) + 0.5 * self.source_vector[i] ## try commenting out first half up to 0.5*.
+                    Vs_ext = np.dot(self.V_matrix[i], s_hat) + 0.5 * self.vortex_vector[i] ## try commenting out first half up to 0.5*.
+                    # Vn_ext = self.source_vector[i] 
+                    # Vs_ext = self.vortex_vector[i] 
 
-        print("Total iterations = ", ell, " out of ", self.max_relaxation_iterations)
-        # print("\nvortex vector:\n", self.vortex_vector)
-        # print("\nsource vector:\n", self.source_vector)
-        # print("\nvelocity vector:\n", self.V_matrix)
-        # print("\nsurface points:\n", self.nodes)
+                    ## Compute Hunt's normal boundary velocity error (Target - Computed) 
+                    epsilon_n = 0.0 - Vn_ext # 0.0 reminder that Hunt specified: epsilon_n = Vn_BC - Vn_ext
+                    
+                    ## Calculate Hunt's relaxation targets for this specific panel
+                    sigma_target = -np.dot(u_hat, self.V_inf_vec) + epsilon_n 
+                    omega_target = Vs_ext - np.dot(s_hat, self.V_inf_vec)
+                    
+                    ## Compute residuals: current value minus Hunt's target destination
+                    self.Res_source_vector[i] = self.source_vector[i] - sigma_target
+                    self.Res_vortex_vector[i] = self.vortex_vector[i] - omega_target
+                    
+                    ## Apply relaxation step modifications directly to this panel
+                    self.vortex_vector[i] -= (self.vortex_relaxation_factor * self.Res_vortex_vector[i])
+                    self.source_vector[i] -= (self.source_relaxation_factor * self.Res_source_vector[i])
+                
+                ## Global Kutta condition trailing edge correction at lower (0) and upper (M-1) panels
+                te_error = self.vortex_vector[self.M - 1] + self.vortex_vector[0]
+                if abs(te_error) > self.acceptable_Kutta_error:
+                    self.vortex_vector -= 0.5 * self.vortex_relaxation_factor * te_error
+                    
+                ## Check maximum error bounds across the whole array
+                max_vortical_norm = np.linalg.norm(self.Res_vortex_vector, ord=np.inf)
+                max_source_norm = np.linalg.norm(self.Res_source_vector, ord=np.inf)
+                
+                if ell % 10 == 0:
+                    print(f"Iteration {ell:3d} -> Max Vortex Res: {max_vortical_norm:.5e} | Max Source Res: {max_source_norm:.5e} | Trailing edge error: {te_error:.5e}")
+                ell += 1
+
+            print("Total iterations = ", ell, " out of ", self.max_relaxation_iterations)
 
     def compute_pressure_coefficients(self):
-        """
-        Calculates the Pressure Coefficient (Cp) at the external face 
-        of each panel using Bernoulli's equation.
-        """
+        """"""
         V_inf_magnitude = np.linalg.norm(self.V_inf_vec)
         cp_array = np.zeros(self.M)
         for i in range(self.M):
@@ -207,11 +208,8 @@ class Relaxation:
             cp_array[i] = 1.0 - (Vs_ext / V_inf_magnitude) ** 2
         return cp_array
     
-    def compute_lift_coefficient(self, cp_array, chord=1.0):
-        """
-        Integrates a given surface pressure distribution (Cp) across all 
-        panels to calculate the total non-dimensional Lift Coefficient (CL).
-        """
+    def compute_CL(self, cp_array, chord=1.0):
+        """"""
         total_force_x = 0.0
         total_force_y = 0.0
         # 1. Integrate normal pressure forces across the surface geometry
@@ -233,12 +231,16 @@ class Relaxation:
         self.Argos_init()
         self.Argos_saver_scheme()
         cp_distribution = self.compute_pressure_coefficients()
-        lift_coefficient = self.compute_lift_coefficient(cp_distribution, chord=1.0)
+        lift_coefficient = self.compute_CL(cp_distribution, chord=1.0)
         print("CL: ", lift_coefficient)
 
 if __name__ == "__main__":
-    NACA_object = Relaxation("airfoils.json")
+    time_0 = time.time()
+    NACA_object = Relaxation("../input_files/airfoils.json")
     NACA_object.program(0)  
+    time_1 = time.time()
+    elapsed = time_1-time_0
+    print("Program ran in ", elapsed, " seconds")
 
         # def Argos_init(self):
     #     """Given the nodes and freestream velocity, compute unit tangent and unit normal vectors, Delta s, and K, and initialize sigma and omega for each control point"""

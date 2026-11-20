@@ -1,0 +1,1 @@
+gfortran -fopenmp -fdefault-real-8 -O2 ../common/json.f90 ../common/jsonx.f90 ../common/linalg.f90 ../common/math.f90 ../common/timing.f90 ../src/mesh.f90 ../src/flow.f90 ../src/initialization.f90 ../src/main.f90 -o Argos.exe -lws2_32 
