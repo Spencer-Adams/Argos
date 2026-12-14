@@ -7,14 +7,15 @@
         "type_options" : [".txt", ".csv", "joukowski"],
         "type_txt" : {
             "folder" : "../meshes/txt",
-            "name" : "2412_40",
+            "name" : "2412_10",
             "delimeter" : "comma"
         },
         "type_joukowski" : {
             "cylinder_radius" : 1.0,
-            "N_nodes" : 100,
-            "shape_param_D" : 0.0,
-            "zeta0" : [-0.1,0.1]
+            "N_nodes" : 320,
+            "shape_param_D" : 0.001,
+            "zeta0" : [-0.09,0.0],
+            "output_mesh" : true 
         }
     },
     "flow" : {

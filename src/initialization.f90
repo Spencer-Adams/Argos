@@ -7,7 +7,6 @@ module initialize_m
     logical :: verbose !! used to print stuff out if wanted 
     type(mesh_t) :: mesh 
     type(flow_t) :: flow 
-    
 contains
 
 
