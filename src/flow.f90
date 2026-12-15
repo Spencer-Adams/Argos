@@ -18,8 +18,12 @@ module flow_m
         real :: source_relaxation_factor 
         real :: C_L
         real, allocatable :: source_vector(:), vortex_vector(:)
+        real, allocatable :: vtx_src_vec(:)
         real, allocatable :: panel_centered_source_vector(:), panel_centered_vortex_vector(:)
         real, allocatable :: panel_velocities(:,:)
+        real, allocatable :: panel_normal_vels(:)
+        real, allocatable :: panel_tangent_vels(:)
+        real, allocatable :: freestream_normal_vels(:)
         real, allocatable :: Cp_array(:)
         real, allocatable :: vortex_residual_vector(:)
         real, allocatable :: source_residual_vector(:)
@@ -56,6 +60,7 @@ contains
         type(json_value), pointer, intent(in) :: j_flow_input
         logical, intent(in) :: verbose 
         real :: start_time, end_time
+        integer :: i
         flow_verbose = verbose
         write(*,*) "Initializing Flow..."
         start_time = get_time()
@@ -64,10 +69,16 @@ contains
         call jsonx_get(j_flow_input, "freestream_velocity", this%freestream_scalar_velocity, 10.0)
         this%freestream_velocity_vector = (/this%freestream_scalar_velocity*cos(this%alpha), &
                                             this%freestream_scalar_velocity*sin(this%alpha)/)
-
         call this%init_relax(j_flow_input)
         call this%allocate_arrays(mesh)
+
+        ! initialize freestream normal vec
+        do i = 1, mesh%N_panels 
+            this%freestream_normal_vels(i) = dot_product(this%freestream_velocity_vector(:), mesh%unit_normals(i,:))
+        end do 
+
         call this%initialize_src_and_vrt(mesh)
+
         mesh%jouk%Gamma_Kutta = 4*PI*this%freestream_scalar_velocity*(sqrt(mesh%jouk%cylinder_radius**2 &
         -aimag(mesh%jouk%zeta0)**2)*sin(this%alpha) &
         + aimag(mesh%jouk%zeta0)*cos(this%alpha))
@@ -112,13 +123,17 @@ contains
         class(mesh_t), intent(in) :: mesh
         allocate(this%source_vector(mesh%N_nodes))
         allocate(this%vortex_vector(mesh%N_nodes))
+        allocate(this%vtx_src_vec(2*mesh%N_nodes))
         allocate(this%panel_centered_source_vector(mesh%N_panels))
         allocate(this%panel_centered_vortex_vector(mesh%N_panels))
         allocate(this%panel_velocities(mesh%N_panels,2)) ! initialize at zero. 
+        allocate(this%panel_normal_vels(mesh%N_panels))
+        allocate(this%panel_tangent_vels(mesh%N_panels))
         allocate(this%panel_inner_velocities(mesh%N_panels,2)) ! initialize at zero. 
         allocate(this%source_residual_vector(mesh%N_panels))
         allocate(this%vortex_residual_vector(mesh%N_panels))
         allocate(this%Cp_array(mesh%N_panels))
+        allocate(this%freestream_normal_vels(mesh%N_panels))
     end subroutine flow_allocate_arrays
 
 
@@ -154,6 +169,12 @@ contains
             val = this%panel_centered_vortex_vector(i)
             this%vortex_vector(i) = (length_minus*val_minus + length*val)/(length_minus+length)
         end do
+
+        ! fill combined array 
+        do i = 1, mesh%N_nodes 
+            this%vtx_src_vec(i) = this%vortex_vector(i)
+            this%vtx_src_vec(i+mesh%N_nodes) = this%source_vector(i) 
+        end do 
         
         if (flow_verbose) then 
             do i = 1, mesh%N_panels
@@ -166,8 +187,7 @@ contains
                 " vortex: ", this%vortex_vector(i)
             end do
         end if
-        
-   
+
     end subroutine flow_initialize_src_and_vrt
 
 
@@ -191,14 +211,8 @@ contains
         class(flow_t), intent(inout) :: this
         class(mesh_t), intent(in) :: mesh
         ! integer :: i 
-        real :: Vx_vort(mesh%N_panels), Vx_source(mesh%N_panels) 
-        real :: Vy_vort(mesh%N_panels), Vy_source(mesh%N_panels) 
-        Vx_vort = matmul(mesh%AIC_vortex_x, this%vortex_vector) 
-        Vy_vort = matmul(mesh%AIC_vortex_y, this%vortex_vector)
-        Vx_source = matmul(mesh%AIC_source_x, this%source_vector) 
-        Vy_source = matmul(mesh%AIC_source_y, this%source_vector) 
-        this%panel_velocities(:,1) = Vx_vort + Vx_source 
-        this%panel_velocities(:,2) = Vy_vort + Vy_source 
+        this%panel_normal_vels = matmul(mesh%AIC_normal, this%vtx_src_vec) 
+        this%panel_tangent_vels = matmul(mesh%AIC_tangent, this%vtx_src_vec)
         ! write(*,*) "panel velocities from calc vel sub"
         ! do i = 1, mesh%N_panels
         !     write(*,*) this%panel_velocities(i,:)
@@ -218,8 +232,6 @@ contains
         do i = 1, mesh%N_panels
             points(i,:) = points(i,:) - 0.0001*mesh%unit_normals(i,:) ! shift points interior
         end do 
-        
-        
     end subroutine flow_calc_inner_velocities
 
 
@@ -228,8 +240,6 @@ contains
         class(flow_t), intent(inout) :: this
         class(mesh_t), intent(in) :: mesh
         real, intent(in) :: point(2)
-        
-
     end subroutine flow_calc_velocity_at_point
 
 
@@ -241,10 +251,12 @@ contains
         real :: length_minus, length
         integer :: j
         ! Boundary one
-        this%source_vector(1) = this%source_vector(1) - &
-                               this%source_relaxation_factor*this%source_residual_vector(1)
-        this%vortex_vector(1) = this%vortex_vector(1) - &
+        this%vtx_src_vec(1) = this%vtx_src_vec(1) - &
                                 this%vortex_relaxation_factor*this%vortex_residual_vector(1)
+
+        this%vtx_src_vec(mesh%N_nodes+1) = this%vtx_src_vec(mesh%N_nodes+1) - &
+                               this%source_relaxation_factor*this%source_residual_vector(1)
+
         ! interior
         do j = 2, mesh%N_nodes - 1
             length_minus = mesh%panel_lengths(j-1)
@@ -253,14 +265,15 @@ contains
                                 + length*this%source_residual_vector(j))/(length_minus + length)
             residual_v_blend = (length_minus*this%vortex_residual_vector(j-1)&
                                 + length*this%vortex_residual_vector(j))/(length_minus + length)
-            this%source_vector(j) = this%source_vector(j) - this%source_relaxation_factor*residual_s_blend
-            this%vortex_vector(j) = this%vortex_vector(j) - this%vortex_relaxation_factor*residual_v_blend
+            this%vtx_src_vec(j) = this%vtx_src_vec(j) - this%vortex_relaxation_factor*residual_v_blend
+            this%vtx_src_vec(mesh%N_nodes + j) = this%vtx_src_vec(mesh%N_nodes + j) &
+            - this%source_relaxation_factor*residual_s_blend
         end do
         ! upper trailing edge
-        this%source_vector(mesh%N_nodes) = this%source_vector(mesh%N_nodes) - &
-                this%source_relaxation_factor*this%source_residual_vector(Mesh%N_panels)
-        this%vortex_vector(mesh%N_nodes) = this%vortex_vector(mesh%N_nodes) - &
+        this%vtx_src_vec(mesh%N_nodes) = this%vtx_src_vec(mesh%N_nodes) - &
                 this%vortex_relaxation_factor*this%vortex_residual_vector(Mesh%N_panels)
+        this%vtx_src_vec(2*mesh%N_nodes) = this%vtx_src_vec(2*mesh%N_nodes) - &
+                this%source_relaxation_factor*this%source_residual_vector(Mesh%N_panels)
     end subroutine flow_update_nodal_strengths
 
 
@@ -270,11 +283,11 @@ contains
         class(mesh_t), intent(in) :: mesh
         real :: te_error
         integer :: i 
-        te_error = this%vortex_vector(mesh%N_nodes) + this%vortex_vector(1)
+        te_error = this%vtx_src_vec(mesh%N_nodes) + this%vtx_src_vec(1)
         if (abs(te_error)>this%acceptable_Kutta_error) then 
             do i = 1, mesh%N_nodes
-                ! this%vortex_vector(i) = this%vortex_vector(i) - 0.5*this%vortex_relaxation_factor*te_error
-                this%vortex_vector(i) = this%vortex_vector(i) - 0.5*te_error
+                ! this%vtx_src_vec(i) = this%vtx_src_vec(i) - 0.5*this%vortex_relaxation_factor*te_error
+                this%vtx_src_vec(i) = this%vtx_src_vec(i) - 0.5*te_error
             end do 
         end if 
     end subroutine flow_Kutta_vortex_update
@@ -284,44 +297,49 @@ contains
         implicit none 
         class(flow_t), intent(inout) :: this
         class(mesh_t), intent(in) :: mesh
-        integer :: ell, i
+        integer :: iter
         real :: max_vortex_norm, max_source_norm 
-        real :: unit_normal(2), unit_tangent(2), V_normal, V_tangent
-        real :: V_n_total, V_t_total
-        real :: source_target, vortex_target
-        real :: source_panel, vortex_panel
+        ! integer :: iter, i
+        ! real :: max_vortex_norm, max_source_norm 
+        ! real :: source_target, vortex_target
+        ! real :: source_reality, vortex_reality
         max_vortex_norm = 999.0
         max_source_norm = 999.0
-        ell = 0
+        iter = 0
         do while (((max_vortex_norm>this%acceptable_vort_error) .or. &
             (max_source_norm>this%acceptable_source_error)) .and. &
-            (ell < this%max_relaxation_iterations))
+            (iter < this%max_relaxation_iterations))
             call this%calc_control_point_velocities(mesh) ! THIS RECOVERS THE NODAL PERTURBATION VELOCITIES
             ! !$OMP parallel do default(none) shared(this,mesh) &
             ! !$OMP private(i, unit_normal, unit_tangent, V_normal, V_tangent, source_target, &
             ! !$OMP vortex_target, source_panel, vortex_panel)
-            do i = 1, mesh%N_panels
-                unit_normal = mesh%unit_normals(i,:)
-                unit_tangent = mesh%unit_tangents(i,:)
-                
-                source_panel = 0.5*(this%source_vector(i) + this%source_vector(i+1)) 
-                vortex_panel = 0.5*(this%vortex_vector(i) + this%vortex_vector(i+1)) 
-                
-                V_tangent = dot_product(this%panel_velocities(i,:), unit_tangent) ! just from panels
-                V_normal = dot_product(this%panel_velocities(i,:), unit_normal) ! just from panels
+            ! do i = 1, mesh%N_panels                
+            !     source_target = - (this%panel_normal_vels(i) + 2*this%freestream_normal_vels(i)) ! consider matrix multiplication
+            !     vortex_target = this%panel_tangent_vels(i)
+            !     ! Update residuals for linear panels
+            !     vortex_reality = 0.5*(this%vtx_src_vec(i) + this%vtx_src_vec(i+1)) 
+            !     source_reality = 0.5*(this%vtx_src_vec(i+mesh%N_nodes) + this%vtx_src_vec(i+1+mesh%N_nodes)) 
 
-                source_target = - (V_normal + 2*dot_product(this%freestream_velocity_vector,unit_normal)) ! consider matrix multiplication
-                vortex_target = V_tangent
-                ! Update residuals for linear panels
-                this%source_residual_vector(i) = source_panel - source_target 
-                this%vortex_residual_vector(i) = vortex_panel - vortex_target 
-            end do 
+            !     this%source_residual_vector(i) = source_reality - source_target 
+            !     this%vortex_residual_vector(i) = vortex_reality - vortex_target 
+            ! end do 
+            this%source_residual_vector = 0.5 * ( &
+                this%vtx_src_vec(mesh%N_nodes + 1:2*mesh%N_nodes - 1) + &
+                this%vtx_src_vec(mesh%N_nodes + 2:2*mesh%N_nodes)) + &
+                this%panel_normal_vels + 2.0 * this%freestream_normal_vels
+
+            this%vortex_residual_vector = 0.5 * ( &
+                this%vtx_src_vec(1:mesh%N_panels) + &
+                this%vtx_src_vec(2:mesh%N_panels + 1)) - &
+                this%panel_tangent_vels
+
+
             call this%update_nodal_strengths(mesh)
             call this%Kutta_vortex_update(mesh)
             
             max_source_norm = maxval(abs(this%source_residual_vector))
             max_vortex_norm = maxval(abs(this%vortex_residual_vector))
-            ell = ell + 1
+            iter = iter + 1
         end do 
 
         ! do i = 1, mesh%N_panels
@@ -342,7 +360,7 @@ contains
         !         ! dot_product(this%freestream_velocity_vector,unit_normal), source_panel, vortex_panel
         ! end do 
         ! if (flow_verbose) then 
-            ! write(*,*) "SAVER Solver Complete in ", ell, &
+            ! write(*,*) "SAVER Solver Complete in ", iter, &
                     ! " out of " , this%max_relaxation_iterations, " iterations."
             
             ! write(*,*) "max source norm is ", max_source_norm
@@ -370,7 +388,7 @@ contains
         this%freestream_velocity_vector(2)**2)
         !$OMP parallel do default(none) shared(this,mesh,V_inf_mag) private(i, V_tangent) 
         do i = 1, mesh%N_panels
-            V_tangent = dot_product(this%panel_velocities(i,:)+this%freestream_velocity_vector, mesh%unit_tangents(i,:)) 
+            V_tangent = dot_product(this%freestream_velocity_vector, mesh%unit_tangents(i,:)) + this%panel_tangent_vels(i)
             this%Cp_array(i) = 1.0 - (V_tangent/V_inf_mag)**2
         end do 
         if (flow_verbose) then 

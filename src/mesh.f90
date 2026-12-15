@@ -55,11 +55,8 @@ module mesh_m
         real, allocatable :: panel_lengths(:)
         ! real, allocatable :: source_p_matrices(?) !! consider making a vector where each element is a 2x2 matrix so we can save all the source p matrices. 
         ! real, allocatable :: vortex_p_matrices(?) !! consider making a vector where each element is a 2x2 matrix so we can save all the vortex p matrices. 
-        real, allocatable :: AIC_source_x(:,:)  
-        real, allocatable :: AIC_source_y(:,:)  
-        real, allocatable :: AIC_vortex_x(:,:)  
-        real, allocatable :: AIC_vortex_y(:,:)  
-        real, allocatable :: AIC_vort_panel(:,:)        
+        real, allocatable :: AIC_normal(:,:)
+        real, allocatable :: AIC_tangent(:,:)
         contains 
             procedure :: jouk_generate_thetas_in_chi => mesh_jouk_generate_thetas_in_chi
             procedure :: init => mesh_init
@@ -70,7 +67,6 @@ module mesh_m
             procedure :: read_txt_csv_file => mesh_read_txt_csv_file
             procedure :: calc_cp_dxdy_tang_norm => mesh_calc_cp_dxdy_tang_norm
             procedure :: populate_AIC_matrices => mesh_populate_AIC_matrices
-            procedure :: populate_VP_AIC => mesh_populate_VP_AIC
             procedure :: calculate_txt_chord_length => mesh_calculate_txt_chord_length
             procedure :: generate_chi_mesh => jouk_generate_chi_mesh
             procedure :: generate_zeta_mesh => jouk_generate_zeta_mesh
@@ -443,11 +439,8 @@ contains
         allocate(this%unit_normals(this%N_panels,2))
         allocate(this%unit_tangents(this%N_panels,2))
         allocate(this%panel_lengths(this%N_panels))
-        allocate(this%AIC_source_x(this%N_panels,this%N_nodes)) !! Not a square system (N-1,N) (no Kutta row)
-        allocate(this%AIC_source_y(this%N_panels,this%N_nodes)) !! Not a square system (N-1,N) (no Kutta row)
-        allocate(this%AIC_vortex_x(this%N_panels,this%N_nodes)) !! Not a square system (N-1,N) (no Kutta row)
-        allocate(this%AIC_vortex_y(this%N_panels,this%N_nodes)) !! Not a square system (N-1,N) (no Kutta row)
-        ! allocate(this%AIC_vort_panel(this%N_nodes,this%N_nodes)) ! Square system. 
+        allocate(this%AIC_normal(this%N_panels,2*this%N_nodes)) 
+        allocate(this%AIC_tangent(this%N_panels,2*this%N_nodes))
     end subroutine mesh_allocate_arrays
 
 
@@ -583,20 +576,24 @@ contains
         implicit none 
         class(mesh_t), intent(inout) :: this
         integer :: i, j
-        real :: length_j
+        real :: length_j, length_i
         real :: local_vort_p(2,2), local_src_p(2,2), global_vort_p(2,2), global_src_p(2,2)
         real :: point1(2), point2(2), control_point(2), xi_eta(2), Phi_Psi(2)
+        real :: ipoint1(2), ipoint2(2)
         real :: rotation_matrix_pan_to_glob(2,2)
-
-        this%AIC_source_x = 0.0
-        this%AIC_source_y = 0.0
-        this%AIC_vortex_x = 0.0
-        this%AIC_vortex_y = 0.0
-
-        !$OMP parallel do default(none) shared(this) &
-        !$OMP private(j, length_j, point1, point2, control_point, xi_eta, Phi_Psi, &
-        !$OMP rotation_matrix_pan_to_glob, local_vort_p, local_src_p, global_vort_p, global_src_p) 
+        real :: Delta_x_i_over_L_i, Delta_y_i_over_L_i 
+        this%AIC_normal = 0.0
+        this%AIC_tangent = 0.0
+        !! $OMP parallel do default(none) shared(this) &
+        !! $OMP private(j, length_j, length_i, ipoint1, ipoint2, Delta_x_i_over_L_i, Delta_y_i_over_L_i, &
+        !!$OMP point1, point2, control_point, xi_eta, Phi_Psi, &
+        !!$OMP rotation_matrix_pan_to_glob, local_vort_p, local_src_p, global_vort_p, global_src_p) 
         do i = 1, this%N_panels
+            length_i = this%panel_lengths(i)
+            ipoint1 = this%nodes(i,:)
+            ipoint2 = this%nodes(i+1,:)
+            Delta_x_i_over_L_i = (ipoint2(1)-ipoint1(1))/(length_i)
+            Delta_y_i_over_L_i = (ipoint2(2)-ipoint1(2))/(length_i)
             do j = 1, this%N_panels
                 length_j = this%panel_lengths(j)
                 point1 = this%nodes(j,:)
@@ -624,101 +621,45 @@ contains
                     local_src_p(2,2) = 0.25
                     global_src_p = calc_global_p_matrix(rotation_matrix_pan_to_glob,local_src_p)
                 end if 
-                !! source AIC population (don't do normal components only like Phillips does)
-                this%AIC_source_x(i,j) = this%AIC_source_x(i,j) + global_src_p(1,1)
-                this%AIC_source_x(i,j+1) = this%AIC_source_x(i,j+1) + global_src_p(1,2)
-                this%AIC_source_y(i,j) = this%AIC_source_y(i,j) + global_src_p(2,1)
-                this%AIC_source_y(i,j+1) = this%AIC_source_y(i,j+1) + global_src_p(2,2)
-                !! vortex AIC population (don't do normal components only like Phillips does)
-                this%AIC_vortex_x(i,j) = this%AIC_vortex_x(i,j) + global_vort_p(1,1)
-                this%AIC_vortex_x(i,j+1) = this%AIC_vortex_x(i,j+1) + global_vort_p(1,2)
-                this%AIC_vortex_y(i,j) = this%AIC_vortex_y(i,j) + global_vort_p(2,1)
-                this%AIC_vortex_y(i,j+1) = this%AIC_vortex_y(i,j+1) + global_vort_p(2,2) 
+
+                !!! normal vortex AIC population
+                this%AIC_normal(i,j) = this%AIC_normal(i,j) + Delta_x_i_over_L_i*global_vort_p(2,1) & 
+                - Delta_y_i_over_L_i*global_vort_p(1,1)
+                this%AIC_normal(i,j+1) = this%AIC_normal(i,j+1) + Delta_x_i_over_L_i*global_vort_p(2,2) & 
+                - Delta_y_i_over_L_i*global_vort_p(1,2)
+
+                !!! normal source AIC population
+                this%AIC_normal(i,j+this%N_nodes) = this%AIC_normal(i,j+this%N_nodes) + &
+                Delta_x_i_over_L_i*global_src_p(2,1) - Delta_y_i_over_L_i*global_src_p(1,1)
+                this%AIC_normal(i,j+this%N_nodes+1) = this%AIC_normal(i,j+this%N_nodes+1) + &
+                Delta_x_i_over_L_i*global_src_p(2,2) - Delta_y_i_over_L_i*global_src_p(1,2)
+
+                !!! tangent vortex AIC population
+                this%AIC_tangent(i,j) = this%AIC_tangent(i,j) + Delta_x_i_over_L_i*global_vort_p(1,1) & 
+                + Delta_y_i_over_L_i*global_vort_p(2,1)
+                this%AIC_tangent(i,j+1) = this%AIC_tangent(i,j+1) + Delta_x_i_over_L_i*global_vort_p(1,2) & 
+                + Delta_y_i_over_L_i*global_vort_p(2,2)
+
+                !!! tangent source AIC population
+                this%AIC_tangent(i, j+this%N_nodes) = this%AIC_tangent(i,j+this%N_nodes) + & 
+                Delta_x_i_over_L_i*global_src_p(1,1) + Delta_y_i_over_L_i*global_src_p(2,1)
+                this%AIC_tangent(i, j+this%N_nodes+1) = this%AIC_tangent(i,j+this%N_nodes+1) + &
+                Delta_x_i_over_L_i*global_src_p(1,2) + Delta_y_i_over_L_i*global_src_p(2,2)
             end do 
         end do 
         if (mesh_verbose) then
             write(*,*) "" 
             write(*,*) ""
-            write(*,*) "Vortex AIC_x Matrix" 
+            write(*,*) "AIC Normal Matrix" 
             do i = 1, this%N_panels
-                write(*,*) this%AIC_vortex_x(i,:)
+                write(*,*) this%AIC_normal(i,:)
             end do 
             write(*,*) "" 
             write(*,*) ""
-            write(*,*) "Vortex AIC_y Matrix" 
+            write(*,*) "AIC tangent Matrix" 
             do i = 1, this%N_panels
-                write(*,*) this%AIC_vortex_y(i,:)
+                write(*,*) this%AIC_tangent(i,:)
             end do 
-            write(*,*) "" 
-            write(*,*) ""
-            write(*,*) "Source AIC_x Matrix" 
-            do i = 1, this%N_panels
-                write(*,*) this%AIC_source_x(i,:)
-            end do
-            write(*,*) "" 
-            write(*,*) ""
-            write(*,*) "Source AIC_y Matrix" 
-            do i = 1, this%N_panels
-                write(*,*) this%AIC_source_y(i,:)
-            end do  
         end if 
     end subroutine mesh_populate_AIC_matrices
-
-    subroutine mesh_populate_VP_AIC(this) !!!!!! CLASSIC HESS-SMITH VPM (AS OUTLINED BY PHILLIPS in MECH of FLIGHT)
-        implicit none 
-        class(mesh_t), intent(inout) :: this
-        integer :: i, j
-        real :: length_j, length_i
-        real :: local_vort_p(2,2), local_src_p(2,2), global_vort_p(2,2), global_src_p(2,2)
-        real :: point1(2), point2(2), control_point(2), xi_eta(2), Phi_Psi(2)
-        real :: rotation_matrix_pan_to_glob(2,2)
-
-        this%AIC_vort_panel = 0.0
-
-        !$OMP parallel do default(none) shared(this) &
-        !$OMP private(j, length_j, length_i, point1, point2, control_point, xi_eta, Phi_Psi, &
-        !$OMP rotation_matrix_pan_to_glob, local_vort_p, local_src_p, global_vort_p, global_src_p) 
-        do i = 1, this%N_panels
-            length_i = this%panel_lengths(i)
-            do j = 1, this%N_panels
-                length_j = this%panel_lengths(j)
-                point1 = this%nodes(j,:)
-                point2 = this%nodes(j+1,:)
-                control_point = this%control_points(i,:)
-                xi_eta = calc_panel_coords(control_point, point1, point2, length_j)
-                Phi_Psi = calc_Phi_Psi(xi_eta, length_j)
-                rotation_matrix_pan_to_glob = rotate_panel_to_glob(point1, point2, length_j) ! this is the rotation matrix 
-                local_vort_p = calc_local_vortical_p_matrix(Phi_Psi,xi_eta,length_j)
-                global_vort_p = calc_global_p_matrix(rotation_matrix_pan_to_glob,local_vort_p)
-                this%AIC_vort_panel(i,j) = this%AIC_vort_panel(i,j) + ((point2(1)-point1(1))/(length_i))*global_vort_p(2,1) &
-                                            -((point2(1)-point1(1))/(length_i))*global_vort_p(1,1)
-                this%AIC_vort_panel(i,j+1) = this%AIC_vort_panel(i,j+1) + ((point2(1)-point1(1))/(length_i))*global_vort_p(2,2) &
-                                            -((point2(1)-point1(1))/(length_i))*global_vort_p(1,2)
-            end do 
-        end do 
-        if (mesh_verbose) then
-            write(*,*) "" 
-            write(*,*) ""
-            write(*,*) "Vortex Panel AIC Matrix" 
-            do i = 1, this%N_nodes
-                write(*,*) this%AIC_vort_panel(i,:)
-            end do 
-        end if 
-    end subroutine mesh_populate_VP_AIC
-
 end module mesh_m
-
-    ! function calc_Aij_and_Aij_plus_one(point1,point2,panel_length,P_global, current) result(Aij_and_Aij_p_one) !! (for regular vort-panel code)
-    !     implicit none 
-    !     real, intent(in) :: point1(2), point2(2), panel_length, P_global(2,2)
-    !     real :: Aij_and_Aij_p_one(2), current(2)
-    !     real :: P11, P12, P21, P22, delta_x, delta_y 
-    !     P11 = P_global(1,1)
-    !     P12 = P_global(1,2)
-    !     P21 = P_global(2,1)
-    !     P22 = P_global(2,2)
-    !     delta_x = (point2(1)-point1(1))/panel_length
-    !     delta_y = (point2(2)-point1(2))/panel_length
-    !     Aij_and_Aij_p_one(1) = current(1) + delta_x*P21 - delta_y*P11 !!! 1.6.25 Mech of Flight
-    !     Aij_and_Aij_p_one(2) = current(2) + delta_x*P22 - delta_y*P12 
-    ! end function calc_Aij_and_Aij_plus_one
