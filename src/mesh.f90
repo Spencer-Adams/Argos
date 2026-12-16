@@ -55,8 +55,12 @@ module mesh_m
         real, allocatable :: panel_lengths(:)
         ! real, allocatable :: source_p_matrices(?) !! consider making a vector where each element is a 2x2 matrix so we can save all the source p matrices. 
         ! real, allocatable :: vortex_p_matrices(?) !! consider making a vector where each element is a 2x2 matrix so we can save all the vortex p matrices. 
-        real, allocatable :: AIC_normal(:,:)
-        real, allocatable :: AIC_tangent(:,:)
+        ! real, allocatable :: AIC_normal(:,:)
+        ! real, allocatable :: AIC_tangent(:,:)
+        real, allocatable :: AIC_vortex_normal(:,:)
+        real, allocatable :: AIC_vortex_tangent(:,:)
+        real, allocatable :: AIC_source_normal(:,:) 
+        real, allocatable :: AIC_source_tangent(:,:)
         contains 
             procedure :: jouk_generate_thetas_in_chi => mesh_jouk_generate_thetas_in_chi
             procedure :: init => mesh_init
@@ -439,8 +443,10 @@ contains
         allocate(this%unit_normals(this%N_panels,2))
         allocate(this%unit_tangents(this%N_panels,2))
         allocate(this%panel_lengths(this%N_panels))
-        allocate(this%AIC_normal(this%N_panels,2*this%N_nodes)) 
-        allocate(this%AIC_tangent(this%N_panels,2*this%N_nodes))
+        allocate(this%AIC_vortex_normal(this%N_panels,this%N_nodes))
+        allocate(this%AIC_vortex_tangent(this%N_panels,this%N_nodes))
+        allocate(this%AIC_source_normal(this%N_panels,this%N_nodes))
+        allocate(this%AIC_source_tangent(this%N_panels,this%N_nodes))
     end subroutine mesh_allocate_arrays
 
 
@@ -582,8 +588,10 @@ contains
         real :: ipoint1(2), ipoint2(2)
         real :: rotation_matrix_pan_to_glob(2,2)
         real :: Delta_x_i_over_L_i, Delta_y_i_over_L_i 
-        this%AIC_normal = 0.0
-        this%AIC_tangent = 0.0
+        this%AIC_vortex_normal = 0.0
+        this%AIC_vortex_tangent = 0.0
+        this%AIC_source_normal = 0.0
+        this%AIC_source_tangent = 0.0
         !! $OMP parallel do default(none) shared(this) &
         !! $OMP private(j, length_j, length_i, ipoint1, ipoint2, Delta_x_i_over_L_i, Delta_y_i_over_L_i, &
         !!$OMP point1, point2, control_point, xi_eta, Phi_Psi, &
@@ -623,27 +631,27 @@ contains
                 end if 
 
                 !!! normal vortex AIC population
-                this%AIC_normal(i,j) = this%AIC_normal(i,j) + Delta_x_i_over_L_i*global_vort_p(2,1) & 
+                this%AIC_vortex_normal(i,j) = this%AIC_vortex_normal(i,j) + Delta_x_i_over_L_i*global_vort_p(2,1) & 
                 - Delta_y_i_over_L_i*global_vort_p(1,1)
-                this%AIC_normal(i,j+1) = this%AIC_normal(i,j+1) + Delta_x_i_over_L_i*global_vort_p(2,2) & 
+                this%AIC_vortex_normal(i,j+1) = this%AIC_vortex_normal(i,j+1) + Delta_x_i_over_L_i*global_vort_p(2,2) & 
                 - Delta_y_i_over_L_i*global_vort_p(1,2)
 
                 !!! normal source AIC population
-                this%AIC_normal(i,j+this%N_nodes) = this%AIC_normal(i,j+this%N_nodes) + &
+                this%AIC_source_normal(i,j) = this%AIC_source_normal(i,j) + &
                 Delta_x_i_over_L_i*global_src_p(2,1) - Delta_y_i_over_L_i*global_src_p(1,1)
-                this%AIC_normal(i,j+this%N_nodes+1) = this%AIC_normal(i,j+this%N_nodes+1) + &
+                this%AIC_source_normal(i,j+1) = this%AIC_source_normal(i,j+1) + &
                 Delta_x_i_over_L_i*global_src_p(2,2) - Delta_y_i_over_L_i*global_src_p(1,2)
 
                 !!! tangent vortex AIC population
-                this%AIC_tangent(i,j) = this%AIC_tangent(i,j) + Delta_x_i_over_L_i*global_vort_p(1,1) & 
+                this%AIC_vortex_tangent(i,j) = this%AIC_vortex_tangent(i,j) + Delta_x_i_over_L_i*global_vort_p(1,1) & 
                 + Delta_y_i_over_L_i*global_vort_p(2,1)
-                this%AIC_tangent(i,j+1) = this%AIC_tangent(i,j+1) + Delta_x_i_over_L_i*global_vort_p(1,2) & 
+                this%AIC_vortex_tangent(i,j+1) = this%AIC_vortex_tangent(i,j+1) + Delta_x_i_over_L_i*global_vort_p(1,2) & 
                 + Delta_y_i_over_L_i*global_vort_p(2,2)
 
                 !!! tangent source AIC population
-                this%AIC_tangent(i, j+this%N_nodes) = this%AIC_tangent(i,j+this%N_nodes) + & 
+                this%AIC_source_tangent(i, j) = this%AIC_source_tangent(i,j) + & 
                 Delta_x_i_over_L_i*global_src_p(1,1) + Delta_y_i_over_L_i*global_src_p(2,1)
-                this%AIC_tangent(i, j+this%N_nodes+1) = this%AIC_tangent(i,j+this%N_nodes+1) + &
+                this%AIC_source_tangent(i, j+1) = this%AIC_source_tangent(i,j+1) + &
                 Delta_x_i_over_L_i*global_src_p(1,2) + Delta_y_i_over_L_i*global_src_p(2,2)
             end do 
         end do 
@@ -652,14 +660,26 @@ contains
             write(*,*) ""
             write(*,*) "AIC Normal Matrix" 
             do i = 1, this%N_panels
-                write(*,*) this%AIC_normal(i,:)
+                write(*,*) this%AIC_vortex_normal(i,:)
             end do 
             write(*,*) "" 
             write(*,*) ""
             write(*,*) "AIC tangent Matrix" 
             do i = 1, this%N_panels
-                write(*,*) this%AIC_tangent(i,:)
+                write(*,*) this%AIC_vortex_tangent(i,:)
             end do 
+            write(*,*) ""
+            write(*,*) ""
+            write(*,*) "AIC Source Normal Matrix"
+            do i = 1, this%N_panels
+                write(*,*) this%AIC_source_normal(i,:)
+            end do
+            write(*,*) ""
+            write(*,*) ""
+            write(*,*) "AIC Source Tangent Matrix"
+            do i = 1, this%N_panels
+                write(*,*) this%AIC_source_tangent(i,:)
+            end do
         end if 
     end subroutine mesh_populate_AIC_matrices
 end module mesh_m
