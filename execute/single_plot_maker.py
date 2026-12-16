@@ -2,64 +2,21 @@ import matplotlib.pyplot as plt
 import numpy as np
 import os
 
-def read_cbaero_dat_file(dat_file):
-    """Read a CBAero-style .dat file and return alpha and coefficient arrays."""
-    with open(dat_file, "r", encoding="utf-8", errors="ignore") as file_handle:
-        lines = file_handle.readlines()
-
-    data_start_index = None
-    for index, line in enumerate(lines):
-        if line.strip() == "Function Data:":
-            data_start_index = index + 2
-            break
-
-    if data_start_index is None: 
-        raise ValueError(f"Could not find Function Data section in {dat_file}")
-
-    data = np.genfromtxt(lines[data_start_index:], dtype=float)
-    if data.ndim == 1:
-        data = np.atleast_2d(data)
-
-    return data[:, 2], data[:, 4]
-
-def resolve_series_source(csv_file):
-    """Return the preferred source for a series: matching .dat trio if present, otherwise the CSV."""
-    base_dir = os.path.dirname(csv_file)
-    base_name = os.path.splitext(os.path.basename(csv_file))[0]
-    dat_files = {
-        "CL": os.path.join(base_dir, f"{base_name}_CL.dat"),
-        "CD": os.path.join(base_dir, f"{base_name}_CD.dat"),
-        "Cm": os.path.join(base_dir, f"{base_name}_Cm.dat"),
-    }
-
-    if all(os.path.exists(path) for path in dat_files.values()):
-        print(f"Using .dat trio instead of CSV for {base_name}")
-        print(f"  CL: {dat_files['CL']}")
-        print(f"  CD: {dat_files['CD']}")
-        print(f"  Cm: {dat_files['Cm']}")
-        return {"kind": "dat", "label": base_name, "paths": dat_files, "csv_file": csv_file}
-
-    return {"kind": "csv", "label": base_name, "path": csv_file}
-
-
-def load_series_data(series, x_column, y_column):
-    if series["kind"] == "dat":
-        alpha_data, lift_data = read_cbaero_dat_file(series["paths"]["CL"])
-        _, drag_data = read_cbaero_dat_file(series["paths"]["CD"])
-        _, moment_data = read_cbaero_dat_file(series["paths"]["Cm"])
-
-        if y_column == 7:
-            return alpha_data, lift_data
-        if y_column == 8:
-            return alpha_data, drag_data
-        if y_column == 5:
-            return alpha_data, moment_data
-        if y_column == 9:
-            with np.errstate(divide='ignore', invalid='ignore'):
-                return alpha_data, np.divide(lift_data, drag_data)
-        raise ValueError(f"Unsupported y_column {y_column} for .dat input")
-
-    data = np.genfromtxt(series["path"], delimiter=',', skip_header=1)
+def load_series_data(csv_file, x_column, y_column):
+    """Load the selected numeric columns from a CSV with one header row."""
+    data = np.genfromtxt(csv_file, delimiter=",", skip_header=1, ndmin=2)
+    if data.size == 0:
+        raise ValueError(f"No data rows found in {csv_file}")
+    if (
+        x_column >= data.shape[1]
+        or y_column >= data.shape[1]
+        or x_column < -data.shape[1]
+        or y_column < -data.shape[1]
+    ):
+        raise ValueError(
+            f"Requested columns x={x_column}, y={y_column}, but {csv_file} "
+            f"contains only {data.shape[1]} columns"
+        )
     return data[:, x_column], data[:, y_column]
 
 
@@ -153,10 +110,12 @@ def make_plot(
     figsize=(3.25, 3.5),
     markersize=4,
     rotation=0,
-    aspect_ratio=None
+    aspect_ratio=None,
+    is_show=True
 ):
     """
-    Create a publication-quality plot from multiple CSV files with automatic tick/limit calculation.
+    Plot selected columns from any number of CSV files.
+    Axis limits and tick spacing are calculated automatically unless provided.
     Supports both linear and log scales.
     Parameters:
     -----------
@@ -169,7 +128,7 @@ def make_plot(
     output_pdf : str
         Path where the PDF will be saved.
     legend_labels : list of str, optional
-        Custom legend labels for each CSV file. If None, uses basenames without extension.
+        One label per CSV file. If None, uses each filename without its extension.
     x_label : str
         Label for x-axis (default: "x").
     y_label : str
@@ -183,9 +142,11 @@ def make_plot(
     x_tick_spacing : float or "log", optional
         Manual x-axis tick spacing. If None, automatically calculated.
         If "log", applies log10 scale to x-axis. For log scale, all x data must be positive.
+        If None, a suitable linear tick spacing is chosen automatically.
     y_tick_spacing : float or "log", optional
         Manual y-axis tick spacing. If None, automatically calculated.
         If "log", applies log10 scale to y-axis. For log scale, all y data must be positive.
+        If None, a suitable linear tick spacing is chosen automatically.
     figsize : tuple of (float, float)
         Figure size (default: (3.25, 3.5)).
     markersize : int
@@ -197,13 +158,11 @@ def make_plot(
     if not csv_files or len(csv_files) == 0:
         raise ValueError("csv_files list is empty")
     
-    series_list = [resolve_series_source(f) for f in csv_files]
-
     if legend_labels is None:
-        legend_labels = [series["label"] for series in series_list]
+        legend_labels = [os.path.splitext(os.path.basename(path))[0] for path in csv_files]
     
-    if len(legend_labels) != len(series_list):
-        raise ValueError(f"legend_labels length ({len(legend_labels)}) must match csv_files length ({len(series_list)})")
+    if len(legend_labels) != len(csv_files):
+        raise ValueError(f"legend_labels length ({len(legend_labels)}) must match csv_files length ({len(csv_files)})")
     
     # Styling: cycle line styles independently from the 8 marker/color combinations.
     linestyles = ["solid", "dashed", "dotted"]
@@ -218,15 +177,13 @@ def make_plot(
         {"marker": "s", "color": "gray", "markerfacecolor": "white", "markeredgecolor": "gray"},
     ]
     
-    # Create figure
-    plt.figure(figsize=figsize, constrained_layout=True)
     # Read data 
     all_x_data = []
     all_y_data = []
     plot_data = []  # Store tuples of (x_data, y_data) for plotting
     
-    for idx, series in enumerate(series_list):
-        x_data, y_data = load_series_data(series, x_column, y_column)
+    for idx, csv_file in enumerate(csv_files):
+        x_data, y_data = load_series_data(csv_file, x_column, y_column)
         
         plot_data.append((x_data, y_data))
         all_x_data.extend(x_data)
@@ -235,12 +192,12 @@ def make_plot(
     all_x_data = np.array(all_x_data)
     all_y_data = np.array(all_y_data)
     
-    # Filter out NaN values
-    valid_x = all_x_data[~np.isnan(all_x_data)]
-    valid_y = all_y_data[~np.isnan(all_y_data)]
+    # Ignore non-finite values when calculating axis limits.
+    valid_x = all_x_data[np.isfinite(all_x_data)]
+    valid_y = all_y_data[np.isfinite(all_y_data)]
     
     if len(valid_x) == 0 or len(valid_y) == 0:
-        raise ValueError("No valid (non-NaN) data found in CSV files")
+        raise ValueError("No valid finite data found in CSV files")
     
     # Detect log scales
     use_log_x = isinstance(x_tick_spacing, str) and x_tick_spacing.lower() == "log"
@@ -250,7 +207,17 @@ def make_plot(
     if use_log_x:
         if np.any(valid_x <= 0):
             raise ValueError("Cannot use log scale on x-axis: data contains non-positive values")
-        xlim, x_ticks = compute_log_limits_and_ticks(valid_x)
+        automatic_xlim, x_ticks = compute_log_limits_and_ticks(valid_x)
+        if xlim is None:
+            xlim = automatic_xlim
+        else:
+            if xlim[0] <= 0 or xlim[1] <= xlim[0]:
+                raise ValueError("Log-scale xlim values must be positive and increasing")
+            first_tick = np.ceil(np.log10(xlim[0]))
+            last_tick = np.floor(np.log10(xlim[1]))
+            x_ticks = 10.0 ** np.arange(first_tick, last_tick + 1)
+            if len(x_ticks) == 0:
+                x_ticks = np.geomspace(xlim[0], xlim[1], 3)
     else:
         x_min, x_max = np.min(valid_x), np.max(valid_x)
         x_range = x_max - x_min
@@ -258,6 +225,12 @@ def make_plot(
         # Calculate automatic tick spacing if not provided
         if x_tick_spacing is None:
             x_tick_spacing = choose_tick_spacing(x_range)
+        elif (
+            not isinstance(x_tick_spacing, (int, float, np.number))
+            or not np.isfinite(x_tick_spacing)
+            or x_tick_spacing <= 0
+        ):
+            raise ValueError("x_tick_spacing must be a positive finite number")
         
         # Determine x-axis limits
         if xlim is None:
@@ -267,6 +240,8 @@ def make_plot(
             x_top_raw = x_max + padding
             x_top = np.ceil(x_top_raw / x_tick_spacing) * x_tick_spacing
             xlim = (x_bottom, x_top)
+        elif xlim[1] <= xlim[0]:
+            raise ValueError("xlim values must be increasing")
         
         x_ticks = np.arange(xlim[0], xlim[1] + x_tick_spacing, x_tick_spacing)
     
@@ -274,7 +249,17 @@ def make_plot(
     if use_log_y:
         if np.any(valid_y <= 0):
             raise ValueError("Cannot use log scale on y-axis: data contains non-positive values")
-        ylim, y_ticks = compute_log_limits_and_ticks(valid_y)
+        automatic_ylim, y_ticks = compute_log_limits_and_ticks(valid_y)
+        if ylim is None:
+            ylim = automatic_ylim
+        else:
+            if ylim[0] <= 0 or ylim[1] <= ylim[0]:
+                raise ValueError("Log-scale ylim values must be positive and increasing")
+            first_tick = np.ceil(np.log10(ylim[0]))
+            last_tick = np.floor(np.log10(ylim[1]))
+            y_ticks = 10.0 ** np.arange(first_tick, last_tick + 1)
+            if len(y_ticks) == 0:
+                y_ticks = np.geomspace(ylim[0], ylim[1], 3)
     else:
         y_min, y_max = np.min(valid_y), np.max(valid_y)
         y_range = y_max - y_min
@@ -282,6 +267,12 @@ def make_plot(
         # Calculate automatic tick spacing if not provided
         if y_tick_spacing is None:
             y_tick_spacing = choose_tick_spacing(y_range)
+        elif (
+            not isinstance(y_tick_spacing, (int, float, np.number))
+            or not np.isfinite(y_tick_spacing)
+            or y_tick_spacing <= 0
+        ):
+            raise ValueError("y_tick_spacing must be a positive finite number")
         
         # Determine y-axis limits
         if ylim is None:
@@ -305,9 +296,14 @@ def make_plot(
                 y_top = np.ceil(max(y_top, 0) / y_tick_spacing) * y_tick_spacing
             
             ylim = (y_bottom, y_top)
+        elif ylim[1] <= ylim[0]:
+            raise ValueError("ylim values must be increasing")
         
         y_ticks = np.arange(ylim[0], ylim[1] + y_tick_spacing, y_tick_spacing)
     
+    # Create figure after input validation and range calculation.
+    plt.figure(figsize=figsize, constrained_layout=True)
+
     # Plot data with cycled styles
     for idx, (x_data, y_data) in enumerate(plot_data):
         style_index = idx % len(marker_styles)
@@ -364,6 +360,8 @@ def make_plot(
         
     # Save and close
     plt.savefig(output_pdf, format='pdf', bbox_inches='tight')
+    if is_show:
+        plt.show()
     plt.close()
     print(f"Saved {output_pdf}")
 
@@ -386,59 +384,24 @@ def configure_matplotlib_style():
     plt.rcParams['figure.dpi'] = 300.0
 
 if __name__ == "__main__":
-    configure_matplotlib_style() 
-    # skip header row in CSV files
-    # Example usage:
-    # make_plot(
-    #     csv_files=["data1.csv", "data2.csv", "data3.csv"],
-    #     x_column=0,
-    #     y_column=1,
-    #     output_pdf="example_plot.pdf",
-    #     legend_labels=["Dataset 1", "Dataset 2", "Dataset 3"],
-    #     x_label="Time [s]",
-    #     y_label="Temperature [K]",
-    #     show_legend=True
-    # )
-    print("single_plot_maker.py is ready to use. Call make_plot() with your CSV files and parameters.")
-
-    is_grid_convergence_study = True
-    y_columns = [7, 8, 9, 5] # these are the column indices for the y data in the csv file, which are CL, CD, L/D, and Cmy respectively
-    csv_root_dir = "../meshes/txt"
-    # csv_files = [f"{csv_root_dir}/J_uncambered.csv", f"{csv_root_dir}/new_cf/HI-Mach_M20_tangent-wedge.csv", f"{csv_root_dir}/M20/CBAero_M20_tangent-wedge.csv"]
-    csv_files = [f"{csv_root_dir}/2412_320.txt"]
-    x_column = 0 # x
-    y_column = 1 # y
-    output_pdf = f"{csv_root_dir}/J_uncambered.pdf"
-    # legend_labels = ["$C_{fL}^*$ from Eq.     ", "$C_{fL}^*$ from Eq.     ", "CBAero"]
-    legend_labels = [""]
-    x_label = "$x/R$"
-    y_label = "$y/R$"
-    show_legend = False
-    xlim = (-0.2,1.2) # let it auto-calculate
-    ylim = (-0.2,0.2) # let it auto-calculate
-    x_tick_spacing = 0.2 # let it auto-calculate
-    y_tick_spacing = 0.2 # let it auto-calculate
-    figsize = (3.25, 3.5) # standard single-column figure size for AIAA journals
-    markersize = 0 # slightly larger markers for better visibility in print
-    aspect_ratio = "Equal"
+    configure_matplotlib_style()
+    csv_root_dir = "../meshes/csv"
+    csv_files = [os.path.join(csv_root_dir, "zeta_0_-.09_.00_D_.00_N_320.csv"), os.path.join(csv_root_dir, "zeta_0_-.09_.00_D_1.00_N_320.csv")]
     make_plot(
         csv_files=csv_files,
-        x_column=x_column,
-        y_column=y_column,
-        output_pdf=output_pdf,
-        legend_labels=legend_labels,
-        x_label=x_label,
-        y_label=y_label,
-        show_legend=show_legend,
-        xlim=xlim,
-        ylim=ylim,
-        x_tick_spacing=x_tick_spacing,
-        y_tick_spacing=y_tick_spacing,
-        figsize=figsize,
-        markersize=markersize,
-        rotation = 0,
-        aspect_ratio = aspect_ratio
+        x_column=0,
+        y_column=1,
+        output_pdf=os.path.join(csv_root_dir, "zeta_0_-.09_.00_D_.00_N_320.pdf"),
+        legend_labels=["sharp", "rounded"],
+        x_label="$x/R$",
+        y_label="$y/R$",
+        show_legend=False,
+        xlim=(-2, 2),
+        ylim=(-2, 2),
+        x_tick_spacing=1.0,
+        y_tick_spacing=1.0,
+        figsize=(3.25, 3.5),
+        markersize=0,
+        aspect_ratio="equal",
+        is_show=True,
     )
-
-
-    

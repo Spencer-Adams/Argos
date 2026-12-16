@@ -13,7 +13,7 @@
         "type_joukowski" : {
             "cylinder_radius" : 1.0,
             "N_nodes" : 320,
-            "shape_param_D" : 0.001,
+            "shape_param_D" : 0.0,
             "zeta0" : [-0.09,0.0],
             "output_mesh" : true 
         }
