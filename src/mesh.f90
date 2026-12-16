@@ -12,6 +12,7 @@ module mesh_m
 
     type joukowski_t 
         real :: cylinder_radius 
+        logical :: is_output_mesh
         real :: sharp_epsilon  
         real :: Gamma_Kutta 
         real :: lift_Kutta 
@@ -134,12 +135,15 @@ contains
         implicit none 
         class(mesh_t), intent(inout) :: this 
         type(json_value), pointer :: j_mesh_input, j_joukowski_input
+        integer :: iunit, i
+        character(len=128) :: filename
         call jsonx_get(j_mesh_input, 'type_joukowski', j_joukowski_input)
         call jsonx_get(j_joukowski_input, 'cylinder_radius', this%jouk%cylinder_radius)
         call jsonx_get(j_joukowski_input, 'N_nodes', this%N_nodes)
         this%N_panels = this%N_nodes-1
         call jsonx_get(j_joukowski_input, 'shape_param_D', this%jouk%shape_param_D)
         call jsonx_get(j_joukowski_input, "zeta0", this%jouk%zeta0_vec, 0.0, 2) ! gets correct size (default of zero in each entry)
+        call jsonx_get(j_joukowski_input, "output_mesh", this%jouk%is_output_mesh, .true.)
         this%jouk%zeta0 = cmplx(this%jouk%zeta0_vec(1), this%jouk%zeta0_vec(2))
         this%jouk%sharp_epsilon = this%jouk%cylinder_radius - &
         sqrt(this%jouk%cylinder_radius**2 - aimag(this%jouk%zeta0)**2) - real(this%jouk%zeta0)
@@ -150,6 +154,16 @@ contains
         call this%generate_z_mesh()
         call this%allocate_arrays()
         this%nodes(:,:) = this%jouk%z_nodes(:,:)
+        if (this%jouk%is_output_mesh) then
+            write(filename, '("../meshes/csv/zeta_0_",F0.2,"_",F0.2,"_D_",F0.2,"_N_",I0,".csv")') &
+                real(this%jouk%zeta0), aimag(this%jouk%zeta0), this%jouk%shape_param_D, this%N_nodes
+            open(newunit=iunit, file=trim(filename), status='replace')
+            write(iunit,*) 'x, y'
+            do i = 1, this%N_nodes
+                write(iunit,*) this%nodes(i,1), ",", this%nodes(i,2)
+            end do
+            close(iunit)
+        end if
         if (mesh_verbose) then
             write(*,*) "cylinder radius", this%jouk%cylinder_radius
             write(*,*) "N nodes", this%N_nodes
